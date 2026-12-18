@@ -153,7 +153,7 @@ pub fn check(data: &[u8]) -> Result<(), String> {
 	let (method, ours): (Method, RequestMethod) =
 		if selector & 1 == 1 { (Method::HEAD, RequestMethod::Head) } else { (Method::GET, RequestMethod::Other) };
 	let relayed: Result<Relayed, String> = relay(ours, backend);
-	agrees(&relayed, &oracle::client_read(&method, backend)?)?;
+	agrees(&relayed, &oracle::client_read(&method, backend, None)?)?;
 	let Ok(relayed) = relayed else {
 		return Ok(());
 	};
@@ -167,7 +167,8 @@ pub fn check(data: &[u8]) -> Result<(), String> {
 		status: relayed.facts.status,
 		body: relayed.body.into(),
 	});
-	let reread: Result<ClientRead, String> = oracle::client_read(&method, &client)?;
+	// A 100-field backend head gains a framing field here, as hyper's own proxy adds one, so allow past 100.
+	let reread: Result<ClientRead, String> = oracle::client_read(&method, &client, Some(MAX_CLIENT_FIELDS))?;
 	if reread != expected {
 		return Err(format!("the client head {:?} reads back as {reread:?}", String::from_utf8_lossy(&relayed.client_head)));
 	}

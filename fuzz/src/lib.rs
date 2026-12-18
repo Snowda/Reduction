@@ -1,12 +1,16 @@
 //! Fuzz harnesses for Reduction's untrusted boundaries. Each takes raw bytes and asserts the boundary's
 //! invariant. The libFuzzer targets (fuzz_targets/) and the replay test (src/replay.rs) call them.
 
+pub mod answered;
+pub mod directory;
 pub mod fastlane;
 pub mod fixture;
 pub mod oracle;
 pub mod probed;
 pub mod proxied;
+pub mod queried;
 pub mod redirected;
+pub mod replied;
 #[cfg(test)]
 mod replay;
 pub mod request;
@@ -100,6 +104,17 @@ pub fn egress_connect(data: &[u8]) {
 	assert!(verdict.is_ok(), "egress_connect: {verdict:?}");
 }
 
+/// Raw bytes that an ACME directory sends back, read by the ACME client; `directory::check` states the invariant.
+pub fn acme_directory(data: &[u8]) {
+	let directory: Result<&'static directory::Directory, &'static str> = directory::get();
+	assert!(directory.is_ok(), "the ACME directory fixture must start: {:?}", directory.as_ref().err());
+	let Ok(directory) = directory else {
+		return;
+	};
+	let verdict: Result<(), String> = directory::check(data, &directory::answer(directory, data));
+	assert!(verdict.is_ok(), "acme_directory: {verdict:?}");
+}
+
 /// Raw chunked body bytes through fastlane's ChunkedDecoder; `fastlane::chunked::check` states the invariant.
 pub fn fastlane_chunked(data: &[u8]) {
 	let verdict: Result<(), String> = fastlane::chunked::check(data);
@@ -110,6 +125,24 @@ pub fn fastlane_chunked(data: &[u8]) {
 pub fn fastlane_response(data: &[u8]) {
 	let verdict: Result<(), String> = fastlane::response::check(data);
 	assert!(verdict.is_ok(), "fastlane_response: {verdict:?}");
+}
+
+/// Raw bytes a DoH server sends back, read by the resolver's answer parser; `answered::check` states the invariant.
+pub fn dns_answer(data: &[u8]) {
+	let verdict: Result<(), String> = answered::check(data);
+	assert!(verdict.is_ok(), "dns_answer: {verdict:?}");
+}
+
+/// Raw bytes a plain DNS resolver sends back, read by the DoH backend's walk; `replied::check` states the invariant.
+pub fn dns_reply(data: &[u8]) {
+	let verdict: Result<(), String> = replied::check(data);
+	assert!(verdict.is_ok(), "dns_reply: {verdict:?}");
+}
+
+/// Raw bytes a DoH client sends, read by the DoH request parser; `queried::check` states the invariant.
+pub fn doh_request(data: &[u8]) {
+	let verdict: Result<(), String> = queried::check(data);
+	assert!(verdict.is_ok(), "doh_request: {verdict:?}");
 }
 
 /// The first byte picks the HTTP/1.1 or HTTP/2 plane; the rest is a raw client head. See `fastlane::classify::check`.

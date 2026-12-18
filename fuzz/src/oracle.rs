@@ -89,15 +89,24 @@ fn answer(end: DuplexStream, bytes: Vec<u8>) {
 }
 
 /// What hyper's client reads when a backend sends `backend` in answer to a `method` request and then closes.
+/// `max_fields` caps the head's fields. None keeps hyper's default of 100, which its proxy path applies to a backend.
 /// The outer Err is a harness fault; the inner Err is hyper refusing the response.
-pub fn client_read(method: &Method, backend: &[u8]) -> Result<Result<ClientRead, String>, String> {
+pub fn client_read(
+	method: &Method,
+	backend: &[u8],
+	max_fields: Option<usize>,
+) -> Result<Result<ClientRead, String>, String> {
 	let (client, server) = duplex(PIPE_BYTES);
 	let method: Method = method.clone();
 	let backend: Vec<u8> = backend.to_vec();
+	let mut builder: client_conn::Builder = client_conn::Builder::new();
+	if let Some(cap) = max_fields {
+		builder.max_headers(cap);
+	}
 	return run(async move {
 		answer(server, backend);
 		let (mut sender, conn): (SendRequest<Empty<Bytes>>, _) =
-			client_conn::handshake(TokioIo::new(client)).await.map_err(|e| format!("handshake: {e}"))?;
+			builder.handshake(TokioIo::new(client)).await.map_err(|e| format!("handshake: {e}"))?;
 		tokio::spawn(conn);
 		let req: Request<Empty<Bytes>> = Request::builder()
 			.method(method)
@@ -150,10 +159,22 @@ mod tests {
 
 	#[test]
 	fn the_client_oracle_reads_a_sized_body_and_refuses_a_short_one() -> Result<(), String> {
-		let read: ClientRead = client_read(&Method::GET, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")??;
+		let read: ClientRead = client_read(&Method::GET, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi", None)??;
 		assert_eq!(read, ClientRead { status: StatusCode::OK, body: Bytes::from_static(b"hi") });
-		assert!(client_read(&Method::GET, b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhi")?.is_err(), "EOF mid-body");
-		assert!(client_read(&Method::GET, b"not http")?.is_err(), "no status line");
+		assert!(client_read(&Method::GET, b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhi", None)?.is_err(), "EOF mid-body");
+		assert!(client_read(&Method::GET, b"not http", None)?.is_err(), "no status line");
+		return Ok(());
+	}
+
+	#[test]
+	fn the_client_oracle_caps_fields_at_hyper_default_unless_told_otherwise() -> Result<(), String> {
+		let head = |fields: usize| -> Vec<u8> {
+			let named: String = (1..fields).map(|i: usize| format!("x-{i}: v\r\n")).collect();
+			return format!("HTTP/1.1 200 OK\r\n{named}Content-Length: 2\r\n\r\nhi").into_bytes();
+		};
+		assert!(client_read(&Method::GET, &head(100), None)?.is_ok(), "100 fields is hyper's default cap");
+		assert!(client_read(&Method::GET, &head(101), None)?.is_err(), "101 fields is past it");
+		assert!(client_read(&Method::GET, &head(101), Some(128))?.is_ok(), "a raised cap reads 101");
 		return Ok(());
 	}
 

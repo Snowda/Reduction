@@ -79,7 +79,7 @@ pub fn check(data: &[u8]) -> Result<(), String> {
 	}
 	// Bytes after the last chunk belong to the next response, so hyper gets the body alone.
 	let sent: &[u8] = if whole.outcome == Outcome::Done { &body[..whole.consumed] } else { body };
-	let hyper: Result<ClientRead, String> = oracle::client_read(&Method::GET, &[CHUNKED_HEAD, sent].concat())?;
+	let hyper: Result<ClientRead, String> = oracle::client_read(&Method::GET, &[CHUNKED_HEAD, sent].concat(), None)?;
 	return agrees(&whole, hyper);
 }
 

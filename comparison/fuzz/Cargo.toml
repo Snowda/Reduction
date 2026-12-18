@@ -1,0 +1,47 @@
+# Fuzz targets for the comparison bench's input parsers (fleet standard: release_gate `default.fuzz`). A workspace
+# member, so it shares target/ and Cargo.lock; libFuzzer links only under `--cfg fuzzing`, on stable, in podman.
+[package]
+name = "bench-comparison-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.100.1"
+
+[dependencies]
+bench-comparison = { path = ".." }
+
+[target.'cfg(fuzzing)'.dependencies]
+libfuzzer-sys = "0.4.13"
+
+# Only the libFuzzer container build sets `fuzzing`; declaring it here keeps a plain build quiet.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+
+[lints.clippy]
+# Allocation ladder (CoreUtils CODING_STANDARDS.md "Ownership and allocation").
+implicit_clone = "warn"
+unnecessary_to_owned = "warn"
+assigning_clones = "warn"
+inefficient_to_string = "warn"
+format_collect = "warn"
+needless_collect = "warn"
+trivially_copy_pass_by_ref = "warn"
+large_types_passed_by_value = "warn"
+vec_box = "warn"
+rc_buffer = "warn"
+unnecessary_box_returns = "warn"
+missing_assert_message = "deny"
+# House style mandates explicit `return` on tail expressions, the inverse of clippy's default.
+needless_return = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+
+[[bin]]
+name = "cpu_list"
+path = "fuzz_targets/cpu_list.rs"
+test = false
+doc = false
+bench = false

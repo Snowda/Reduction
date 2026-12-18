@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Length: 99
+
+{"newNonce":"https://localhost/nonce","newAccount":"https://localhost/acct","newOrder":"https://x"}

@@ -5,8 +5,8 @@ use std::fs::{self, DirEntry};
 use std::path::{Path, PathBuf};
 
 use super::{
-	egress_connect, envelope_decode, fastlane_chunked, fastlane_classify, fastlane_response, health_route, proxy_request,
-	redirect, upstream_send,
+	acme_directory, dns_answer, dns_reply, doh_request, egress_connect, envelope_decode, fastlane_chunked, fastlane_classify, fastlane_response, health_route,
+	proxy_request, redirect, upstream_send,
 };
 
 // A replayable input: a regular, non-hidden file.
@@ -82,6 +82,26 @@ fn fuzz_replay_fastlane_response() -> Result<(), String> {
 }
 
 #[test]
+fn fuzz_replay_acme_directory() -> Result<(), String> {
+	return replay_nonempty("acme_directory", acme_directory);
+}
+
+#[test]
 fn fuzz_replay_fastlane_classify() -> Result<(), String> {
 	return replay_nonempty("fastlane_classify", fastlane_classify);
+}
+
+#[test]
+fn fuzz_replay_dns_answer() -> Result<(), String> {
+	return replay_nonempty("dns_answer", dns_answer);
+}
+
+#[test]
+fn fuzz_replay_dns_reply() -> Result<(), String> {
+	return replay_nonempty("dns_reply", dns_reply);
+}
+
+#[test]
+fn fuzz_replay_doh_request() -> Result<(), String> {
+	return replay_nonempty("doh_request", doh_request);
 }

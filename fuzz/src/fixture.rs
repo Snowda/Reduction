@@ -30,12 +30,16 @@ use reduction::proxy::server::serve_with;
 use reduction::proxy::{ConnPool, HttpAuthz, ProxyState, ReloadableState, Router};
 use reduction::ratelimit::RateLimit;
 use reduction::redirect::spawn_http_redirect;
+use reduction::resolve::Resolver;
 use reduction::label_intern::LabelInterner;
 use reduction::snapshot_map::SnapshotMap;
 use reduction::transport::listener::Listener;
 use reduction::tunnel::revocation::RevocationSet;
+use rustls::crypto::aws_lc_rs::kx_group::{MLKEM768, MLKEM1024, SECP256R1MLKEM768, X25519MLKEM768};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls::version::TLS13;
+use rustls::{ClientConfig, ConfigBuilder, RootCertStore, ServerConfig, WantsVerifier};
 use tokio::io::copy;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, Runtime};
@@ -59,6 +63,8 @@ pub const EGRESS_CONNECT_TIMEOUT_SECS: u64 = 2;
 const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 const TLS_HOST: &str = "localhost";
 const ALPN: [&[u8]; 2] = [b"h2", b"http/1.1"];
+// The TLS echoes agree a key only with ML-KEM, alone or in a hybrid, as CAS's listener does.
+const LISTENER_GROUPS: &[&dyn SupportedKxGroup] = &[X25519MLKEM768, SECP256R1MLKEM768, MLKEM768, MLKEM1024];
 const PLAIN_ID: &str = "plain";
 const ROUTE_PREFIX: &str = "/";
 const WORKER_THREADS: usize = 2;
@@ -68,7 +74,7 @@ const FUZZ_TIMEOUT_SECS: NonZeroU64 = match NonZeroU64::new(2) {
 	Some(secs) => secs,
 	None => NonZeroU64::MIN,
 };
-// An attempt starts only while the request deadline is more than one connect timeout away (remaining_budget).
+// Longer than FUZZ_TIMEOUT_SECS, so a stalled dial ends on its own limit and the request deadline does not cut it.
 const FUZZ_REQUEST_SECS: NonZeroU64 = match NonZeroU64::new(5) {
 	Some(secs) => secs,
 	None => NonZeroU64::MIN,
@@ -239,24 +245,39 @@ impl Listener for TlsListener {
 
 // A self-signed localhost server config and a client config that trusts only that certificate.
 fn tls_pair() -> Result<(Arc<ServerConfig>, Arc<ClientConfig>), String> {
+	let (cert, key) = self_signed()?;
+	let server: Arc<ServerConfig> = tls_server(cert.clone(), key)?;
+	return Ok((server, tls_client(cert, ClientConfig::builder())?));
+}
+
+fn self_signed() -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>), String> {
 	let key: KeyPair = KeyPair::generate().map_err(|e| format!("tls key: {e}"))?;
 	let cert: CertificateDer<'static> = CertificateParams::new(vec![TLS_HOST.to_owned()])
 		.and_then(|params| return params.self_signed(&key))
 		.map(CertificateDer::from)
 		.map_err(|e| format!("tls cert: {e}"))?;
-	let key_der: PrivateKeyDer<'static> = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-	let mut server: ServerConfig = ServerConfig::builder()
+	return Ok((cert, PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()))));
+}
+
+pub(crate) fn tls_server(cert: CertificateDer<'static>, key: PrivateKeyDer<'static>) -> Result<Arc<ServerConfig>, String> {
+	let provider: Arc<CryptoProvider> =
+		Arc::new(CryptoProvider { kx_groups: LISTENER_GROUPS.to_vec(), ..aws_lc_rs::default_provider() });
+	let mut server: ServerConfig = ServerConfig::builder_with_provider(provider)
+		.with_protocol_versions(&[&TLS13])
+		.map_err(|e| format!("tls server versions: {e}"))?
 		.with_no_client_auth()
-		.with_single_cert(vec![cert.clone()], key_der)
+		.with_single_cert(vec![cert], key)
 		.map_err(|e| format!("tls server config: {e}"))?;
 	server.alpn_protocols = ALPN.iter().map(|proto| return proto.to_vec()).collect();
+	return Ok(Arc::new(server));
+}
+
+fn tls_client(cert: CertificateDer<'static>, builder: ConfigBuilder<ClientConfig, WantsVerifier>) -> Result<Arc<ClientConfig>, String> {
 	let mut roots: RootCertStore = RootCertStore::empty();
 	roots.add(cert).map_err(|e| format!("tls root: {e}"))?;
-	let mut client: ClientConfig = ClientConfig::builder()
-		.with_root_certificates(roots)
-		.with_no_client_auth();
+	let mut client: ClientConfig = builder.with_root_certificates(roots).with_no_client_auth();
 	client.alpn_protocols = ALPN.iter().map(|proto| return proto.to_vec()).collect();
-	return Ok((Arc::new(server), Arc::new(client)));
+	return Ok(Arc::new(client));
 }
 
 fn routing(backend: &BackendConfig) -> Result<ReloadableState, String> {
@@ -378,7 +399,7 @@ async fn spawn_gateway() -> Result<Egress, String> {
 		toml::from_str(&egress_toml(gateway, echo_port)).map_err(|e| format!("egress config: {e}"))?;
 	config.validate().map_err(|e| format!("egress config is invalid: {e}"))?;
 	let (_config_tx, config_rx): (watch::Sender<ReductionConfig>, watch::Receiver<ReductionConfig>) = watch::channel(config);
-	spawn_egress(config_rx, CancellationToken::new())
+	spawn_egress(config_rx, Resolver::System, CancellationToken::new())
 		.await
 		.map_err(|e| format!("egress gateway: {e}"))?
 		.ok_or("the config has [egress], so the gateway must start")?;
@@ -387,6 +408,7 @@ async fn spawn_gateway() -> Result<Egress, String> {
 
 #[cfg(test)]
 mod tests {
+	use rustls::crypto::aws_lc_rs::kx_group::X25519;
 	use rustls::pki_types::ServerName;
 	use tokio::io::AsyncWriteExt;
 	use tokio_rustls::client::TlsStream as ClientTlsStream;
@@ -395,6 +417,7 @@ mod tests {
 
 	const NOT_TLS: &[u8] = b"GET / HTTP/1.1\r\n\r\n";
 	const ALPN_H2: &[u8] = b"h2";
+	const DUPLEX_BYTES: usize = 64 * 1024;
 
 	// A cleartext peer fails the handshake, then a TLS client on the same listener must still complete one.
 	// io::Error::other is a function path, not a closure, so no error arm adds an uncovered line.
@@ -429,6 +452,37 @@ mod tests {
 			acceptor: TlsAcceptor::from(server_tls),
 		};
 		assert_eq!(listener.local_addr()?, bound, "local_addr must be the address the TCP listener bound");
+		return Ok(());
+	}
+
+	fn offering(group: &'static dyn SupportedKxGroup) -> Result<ConfigBuilder<ClientConfig, WantsVerifier>, String> {
+		let provider: Arc<CryptoProvider> = Arc::new(CryptoProvider { kx_groups: vec![group], ..aws_lc_rs::default_provider() });
+		return ClientConfig::builder_with_provider(provider).with_protocol_versions(&[&TLS13]).map_err(|e| format!("client versions: {e}"));
+	}
+
+	// The server side's result, which names why the handshake failed.
+	async fn server_handshake(server: Arc<ServerConfig>, client: Arc<ClientConfig>) -> io::Result<()> {
+		let (server_io, client_io) = tokio::io::duplex(DUPLEX_BYTES);
+		let name: ServerName<'static> = ServerName::try_from(TLS_HOST).map_err(io::Error::other)?;
+		let (accepted, _) = tokio::join!(TlsAcceptor::from(server).accept(server_io), TlsConnector::from(client).connect(name, client_io));
+		return accepted.map(drop);
+	}
+
+	#[test]
+	fn the_tls_echo_agrees_a_key_only_with_ml_kem() -> Result<(), String> {
+		let runtime: Runtime = Builder::new_current_thread().build().map_err(|e| format!("runtime: {e}"))?;
+		let (cert, key) = self_signed()?;
+		let server: Arc<ServerConfig> = tls_server(cert.clone(), key)?;
+		let hybrid: Arc<ClientConfig> = tls_client(cert.clone(), offering(X25519MLKEM768)?)?;
+		let classical: Arc<ClientConfig> = tls_client(cert, offering(X25519)?)?;
+
+		let agreed: io::Result<()> = runtime.block_on(server_handshake(Arc::clone(&server), hybrid));
+		assert!(agreed.is_ok(), "a client that offers X25519MLKEM768 must connect: {agreed:?}");
+		let refused: io::Result<()> = runtime.block_on(server_handshake(server, classical));
+		assert!(
+			refused.as_ref().is_err_and(|e| return e.to_string().contains("NoKxGroupsInCommon")),
+			"a client that offers X25519 alone must share no group: {refused:?}"
+		);
 		return Ok(());
 	}
 

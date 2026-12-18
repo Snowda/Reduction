@@ -5,25 +5,34 @@ name = "reduction-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 
 [dependencies]
-# Default features: the proxy, the pool and the redirect listener are the remote boundaries under test.
-reduction = { path = ".." }
+# The proxy, the pool and the redirect listener are the remote boundaries under test; `acme` adds the directory client.
+reduction = { path = "..", features = ["acme"] }
+# The request and body types of the ACME directory client.
+instant-acme = { version = "0.8.5", default-features = false, features = ["aws-lc-rs"] }
+# The directory's trusted root, as a PEM file for AcmeHttp::with_roots.
+tempfile = "3.27.0"
 ahash = "0.8.12"
 arrayvec = "0.7.8"
-bytes = "1.12.1"
+bytes = "1.12.2"
 http = "1.5.0"
 http-body-util = "0.1.5"
 httparse = "1.10.1"
 hyper = { version = "1.12.0", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
-rustls = "0.23.46"
+# No `tls12`: the fixture serves and dials TLS 1.3 only, as the proxy does.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "logging", "prefer-post-quantum", "std"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "time"] }
-tokio-rustls = "0.26.6"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
 tokio-util = "0.7.20"
-toml = "1.2.0"
+toml = "1.2.2"
+# The oracle for the DoH backend's DNS walk (`dns_reply`). Wire format only: no `dnssec-*` crypto provider.
+hickory-proto = { version = "0.26.4", default-features = false, features = ["std"] }
+# The `doh_request` target writes a query as a GET's base64url `dns` parameter.
+base64 = "0.22.1"
 
 [target.'cfg(fuzzing)'.dependencies]
 libfuzzer-sys = "0.4.13"
@@ -33,6 +42,18 @@ libfuzzer-sys = "0.4.13"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 
 [lints.clippy]
+# Allocation ladder (CoreUtils CODING_STANDARDS.md "Ownership and allocation").
+implicit_clone = "warn"
+unnecessary_to_owned = "warn"
+assigning_clones = "warn"
+inefficient_to_string = "warn"
+format_collect = "warn"
+needless_collect = "warn"
+trivially_copy_pass_by_ref = "warn"
+large_types_passed_by_value = "warn"
+vec_box = "warn"
+rc_buffer = "warn"
+unnecessary_box_returns = "warn"
 ref_option = "deny"
 fn_params_excessive_bools = "deny"
 missing_assert_message = "deny"
@@ -102,8 +123,36 @@ doc = false
 bench = false
 
 [[bin]]
+name = "acme_directory"
+path = "fuzz_targets/acme_directory.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "health_route"
 path = "fuzz_targets/health_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_answer"
+path = "fuzz_targets/dns_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_reply"
+path = "fuzz_targets/dns_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "doh_request"
+path = "fuzz_targets/doh_request.rs"
 test = false
 doc = false
 bench = false
